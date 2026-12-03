@@ -59,6 +59,18 @@ export interface EngineOptions {
 
 const TERMINAL: InstanceStatus[] = ['completed', 'failed', 'cancelled'];
 
+interface DefinitionRow {
+  id: string;
+  version: number;
+  definition: ProcessDefinition;
+  source: string | null;
+}
+
+/** Le texte d'origine conserve l'ordre des clés (issues des tâches), contrairement à jsonb. */
+function parseDefinition(row: DefinitionRow): ProcessDefinition {
+  return row.source ? (JSON.parse(row.source) as ProcessDefinition) : row.definition;
+}
+
 function errorMessage(err: unknown): string {
   if (err instanceof Error) return err.name === 'AbortError' || err.name === 'TimeoutError' ? 'délai dépassé' : err.message;
   return String(err);
@@ -108,9 +120,9 @@ export class Engine {
       );
       const version = rows[0].v + 1;
       const inserted = await client.query<{ id: string }>(
-        `INSERT INTO process_definitions (key, version, name, definition, created_by)
-         VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-        [definition.key, version, definition.name, definition, actor],
+        `INSERT INTO process_definitions (key, version, name, definition, source, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+        [definition.key, version, definition.name, definition, JSON.stringify(definition), actor],
       );
       const interval = definition.triggers.find((t) => t.type === 'interval');
       if (interval && interval.type === 'interval') {
@@ -137,27 +149,28 @@ export class Engine {
   }
 
   async getDefinition(key: string, version?: number): Promise<{ id: string; version: number; definition: ProcessDefinition }> {
-    const { rows } = await this.pool.query<{ id: string; version: number; definition: ProcessDefinition }>(
+    const { rows } = await this.pool.query<DefinitionRow>(
       version
-        ? 'SELECT id, version, definition FROM process_definitions WHERE key = $1 AND version = $2'
-        : 'SELECT id, version, definition FROM process_definitions WHERE key = $1 ORDER BY version DESC LIMIT 1',
+        ? 'SELECT id, version, definition, source FROM process_definitions WHERE key = $1 AND version = $2'
+        : 'SELECT id, version, definition, source FROM process_definitions WHERE key = $1 ORDER BY version DESC LIMIT 1',
       version ? [key, version] : [key],
     );
     if (!rows[0]) throw new EngineError(`processus « ${key} » introuvable`, 404);
-    return rows[0];
+    return { id: rows[0].id, version: rows[0].version, definition: parseDefinition(rows[0]) };
   }
 
   private async definitionById(client: pg.PoolClient | pg.Pool, id: string): Promise<ProcessDefinition> {
     const cached = this.definitionCache.get(id);
     if (cached) return cached;
-    const { rows } = await client.query<{ definition: ProcessDefinition }>(
-      'SELECT definition FROM process_definitions WHERE id = $1',
+    const { rows } = await client.query<DefinitionRow>(
+      'SELECT id, version, definition, source FROM process_definitions WHERE id = $1',
       [id],
     );
     if (!rows[0]) throw new EngineError(`définition ${id} introuvable`, 500);
     // Une version publiée ne change jamais : on peut la garder en cache.
-    this.definitionCache.set(id, rows[0].definition);
-    return rows[0].definition;
+    const definition = parseDefinition(rows[0]);
+    this.definitionCache.set(id, definition);
+    return definition;
   }
 
   // ---------------------------------------------------------------- Instances

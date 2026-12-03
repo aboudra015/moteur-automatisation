@@ -116,4 +116,36 @@ CREATE TRIGGER audit_log_no_truncate BEFORE TRUNCATE ON audit_log
   FOR EACH STATEMENT EXECUTE FUNCTION audit_log_immutable();
 `,
   },
+  {
+    version: 2,
+    name: 'definition-source-et-conception',
+    sql: `
+-- jsonb réordonne les clés des objets : on garde aussi le texte d'origine,
+-- pour que les issues d'une tâche restent dans l'ordre écrit par le concepteur.
+ALTER TABLE process_definitions ADD COLUMN source text;
+
+-- Brouillons produits par l'outil de conception (analyse IA des procédures).
+CREATE TABLE designs (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  title           text NOT NULL,
+  source_name     text,
+  source_text     text NOT NULL,
+  anonymized      boolean NOT NULL,
+  status          text NOT NULL CHECK (status IN ('draft','validated','deployed')),
+  definition      text,
+  problems        jsonb NOT NULL DEFAULT '[]'::jsonb,
+  questions       jsonb NOT NULL DEFAULT '[]'::jsonb,
+  assumptions     jsonb NOT NULL DEFAULT '[]'::jsonb,
+  model           text,
+  revision        integer NOT NULL DEFAULT 1,
+  created_by      text NOT NULL,
+  validated_by    text,
+  validated_at    timestamptz,
+  deployed_key    text,
+  deployed_version integer,
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  updated_at      timestamptz NOT NULL DEFAULT now()
+);
+`,
+  },
 ];

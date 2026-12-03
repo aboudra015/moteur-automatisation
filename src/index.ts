@@ -5,6 +5,8 @@ import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
 import { Engine } from './engine/engine.js';
 import { Vault } from './engine/vault.js';
+import { DesignService } from './designer/designs.js';
+import { providerFromEnv } from './designer/llm.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -18,7 +20,11 @@ async function main(): Promise<void> {
   const connectors = defaultConnectors();
   const vault = config.masterKey ? new Vault(pool, config.masterKey) : undefined;
   const engine = new Engine(pool, { connectors, vault });
-  const app = buildServer({ engine, connectors, vault, apiKey: config.apiKey, logger: true });
+  const provider = providerFromEnv();
+  if (provider) console.info(`[moteur] conception assistée : ${provider.name} (${provider.model})`);
+  else console.warn('[moteur] AI_PROVIDER absent : l\'outil de conception assistée est désactivé.');
+  const designs = new DesignService(pool, engine, connectors, provider);
+  const app = buildServer({ engine, connectors, vault, designs, apiKey: config.apiKey, logger: true });
 
   engine.startWorkers(config.workerConcurrency);
   await app.listen({ port: config.port, host: '0.0.0.0' });

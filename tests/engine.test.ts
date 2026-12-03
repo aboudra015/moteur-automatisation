@@ -56,6 +56,7 @@ describe('processus de validation de crédit', () => {
 
     const [task] = await tasksFor(inst.id);
     expect(task.assignee).toBe('analyste-credit');
+    expect(task.outcomes).toEqual(['approuver', 'rejeter']);
     expect(task.title).toBe('Valider le crédit de Awa Traoré (1500000 FCFA)');
     expect((await engine.getInstance(inst.id)).status).toBe('waiting');
 

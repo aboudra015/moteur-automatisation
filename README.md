@@ -2,7 +2,7 @@
 
 Moteur d'exécution des processus métier, conçu pour être installé chez chaque client (banques, assurances, services informatiques, administrations). Il exécute des processus décrits en JSON : appels de systèmes, tâches de validation humaine, décisions, délais et escalades. Chaque étape est tracée dans un journal d'audit.
 
-Cette première version contient le moteur, l'API HTTP et quatre connecteurs. L'outil de conception assisté par l'IA, qui produira les définitions à partir des procédures, viendra ensuite.
+Le dépôt contient le moteur, l'API HTTP, quatre connecteurs et l'outil de conception assistée par l'IA, qui transforme une procédure écrite (Word, PDF, texte) en processus exécutable.
 
 ## Démarrage rapide
 
@@ -34,6 +34,27 @@ Les migrations s'appliquent automatiquement au démarrage.
 - **Versions figées** : une instance garde jusqu'au bout la version du processus avec laquelle elle a démarré.
 - **Journal d'audit en ajout seul** : la base refuse toute modification ou suppression.
 - **Coffre des identifiants** : les secrets sont chiffrés en AES-256-GCM avec la clé `MASTER_KEY` et ne sont jamais renvoyés par l'API.
+
+## Conception assistée par l'IA
+
+Le cycle va de la procédure au processus en service, et rien n'est déployé sans la signature du responsable :
+
+1. **Import** : `POST /designs` avec un fichier `.docx`, `.pdf`, `.txt` ou `.md` (`filename` + `contentBase64`) ou du texte (`text`).
+2. **Anonymisation** : courriels, téléphones, IBAN, numéros de carte et numéros longs (comptes, NINA) sont masqués avant l'envoi au modèle. Les montants et les délais restent lisibles. Pour désactiver ce masquage, passer `anonymize: false`.
+3. **Analyse** : le modèle propose une définition, que le moteur valide. Si elle est refusée, les erreurs sont renvoyées au modèle pour correction (trois essais au plus).
+4. **Questions** : le modèle signale ce que la procédure ne dit pas. Des contrôles automatiques ajoutent les points bloquants : tâche sans délai, action sans traitement d'erreur, adresse d'API provisoire, courriel sans serveur SMTP.
+5. **Réponses** : `POST /designs/:id/answers` enregistre les réponses du métier et fait réviser la définition. On peut aussi écarter une question avec un motif, ou corriger la définition à la main (`PUT /designs/:id/definition`).
+6. **Validation** : `POST /designs/:id/validate` exige une définition valide et aucune question ouverte. L'auteur de la signature (`x-actor`) est inscrit au journal. Toute modification ultérieure annule la signature.
+7. **Déploiement** : `POST /designs/:id/deploy` publie le processus sur le moteur.
+
+Modèles pris en charge (`.env`) :
+
+| `AI_PROVIDER` | Usage | Variables |
+| --- | --- | --- |
+| `anthropic` | Claude par API | `ANTHROPIC_API_KEY`, `AI_MODEL` (par défaut `claude-sonnet-5-5`) |
+| `openai-compatible` | Modèle hébergé chez le client (Ollama, vLLM, LM Studio) ou service compatible | `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY` |
+
+Pour les clients qui refusent toute sortie de données, la seconde option garde la procédure dans leur réseau.
 
 ## Format d'un processus
 
@@ -108,6 +129,13 @@ Toutes les routes, sauf `/health`, exigent l'en-tête `x-api-key`. L'en-tête `x
 | GET | `/tasks?assignee=…` | Boîte de tâches d'un rôle |
 | POST | `/tasks/:id/complete` | Choisir une issue (`outcome`, `data`) |
 | GET, PUT, DELETE | `/credentials/:name` | Gérer le coffre |
+| POST | `/designs` | Analyser une procédure (brouillon + questions) |
+| GET | `/designs`, `/designs/:id` | Lister, lire une conception |
+| POST | `/designs/:id/answers` | Répondre aux questions et faire réviser |
+| POST | `/designs/:id/questions/:qid/dismiss` | Écarter une question (`reason`) |
+| PUT | `/designs/:id/definition` | Corriger la définition à la main |
+| POST | `/designs/:id/validate` | Signature du responsable |
+| POST | `/designs/:id/deploy` | Publier sur le moteur |
 
 ## Tests
 
@@ -116,7 +144,7 @@ createdb moteur_test   # base dédiée, entièrement vidée à chaque lancement
 TEST_DATABASE_URL=postgres://moteur:moteur@localhost:5432/moteur_test npm test
 ```
 
-Les tests couvrent le processus de crédit de bout en bout, les reprises, l'escalade sur délai, quatre workers en parallèle sans doublon, la reprise après panne, les versions, le planificateur, l'audit, le coffre et l'API.
+Les tests couvrent le processus de crédit de bout en bout, les reprises, l'escalade sur délai, quatre workers en parallèle sans doublon, la reprise après panne, les versions, le planificateur, l'audit, le coffre et l'API. Pour la conception, ils couvrent la lecture de vrais fichiers Word et PDF, l'anonymisation, la boucle de correction, les contrôles automatiques, le cycle réponses, validation et déploiement, et les deux fournisseurs de modèles (avec un modèle simulé).
 
 ## Structure
 
@@ -124,6 +152,7 @@ Les tests couvrent le processus de crédit de bout en bout, les reprises, l'esca
 src/
   api/server.ts          API HTTP (Fastify)
   connectors/            http, email, set, log
+  designer/              conception assistée : extraction, anonymisation, analyse IA, cycle de validation
   db/                    connexion, migrations
   definition/            format des processus et validation
   engine/engine.ts       exécuteur, file de travaux, tâches humaines, planificateur
