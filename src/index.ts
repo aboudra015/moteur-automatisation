@@ -3,6 +3,7 @@ import { loadConfig } from './config.js';
 import { defaultConnectors } from './connectors/index.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
+import { ensureDatabase } from './db/ensure-database.js';
 import { Engine } from './engine/engine.js';
 import { Vault } from './engine/vault.js';
 import { DesignService } from './designer/designs.js';
@@ -10,7 +11,8 @@ import { providerFromEnv } from './designer/llm.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
-  const pool = createPool(config.databaseUrl, config.workerConcurrency + 10);
+  const databaseUrl = await ensureDatabase(config.databaseUrl, config.databaseName);
+  const pool = createPool(databaseUrl, config.workerConcurrency + 10);
   const applied = await migrate(pool);
   if (applied.length) console.info(`[moteur] migrations appliquées : ${applied.join(', ')}`);
 

@@ -1,5 +1,7 @@
 export interface Config {
   databaseUrl: string;
+  /** Base propre au moteur, créée si besoin sur l'instance de DATABASE_URL. */
+  databaseName?: string;
   port: number;
   apiKey?: string;
   masterKey?: string;
@@ -15,6 +17,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   return {
     databaseUrl,
+    databaseName: env.DATABASE_NAME?.trim() || undefined,
     port: Number(env.PORT ?? 3000),
     apiKey: env.API_KEY?.trim() || undefined,
     masterKey,

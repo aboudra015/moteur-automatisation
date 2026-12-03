@@ -23,6 +23,12 @@ npm run dev
 
 Les migrations s'appliquent automatiquement au démarrage.
 
+Pour partager une instance PostgreSQL existante sans mélanger les tables, il suffit de faire pointer `DATABASE_URL` vers la base existante et de renseigner `DATABASE_NAME`. Le moteur crée alors sa propre base sur la même instance et l'utilise (l'utilisateur doit avoir le droit `CREATEDB`).
+
+### Déploiement sur Render
+
+Le service est un web service en runtime Docker, avec `/health` comme contrôle de santé, sur une instance Starter au minimum : une instance gratuite s'endort, et les échéances et escalades ne seraient plus traitées. Variables à définir : `DATABASE_URL` (adresse interne de la base), `DATABASE_NAME` si l'instance est partagée, `API_KEY` et `MASTER_KEY`. Render fournit `PORT`.
+
 ## Principes de fiabilité
 
 - **Une étape, un passage** : chaque passage sur une étape porte un numéro. Une seule tâche de file peut exister par passage, et seule celle du passage courant fait avancer l'instance.
