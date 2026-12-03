@@ -41,6 +41,17 @@ Le service est un web service en runtime Docker, avec `/health` comme contrôle 
 - **Journal d'audit en ajout seul** : la base refuse toute modification ou suppression.
 - **Coffre des identifiants** : les secrets sont chiffrés en AES-256-GCM avec la clé `MASTER_KEY` et ne sont jamais renvoyés par l'API.
 
+## Console web
+
+La console est servie par le moteur lui-même, à la racine du service (par exemple `https://moteur-automatisation.onrender.com`). On s'y connecte avec la clé `API_KEY` et son nom, qui est inscrit au journal pour chaque décision. Elle couvre :
+
+- **Tâches à traiter** : les décisions attendues, filtrées par rôle, avec le formulaire et un bouton par issue ;
+- **Dossiers** : chaque exécution, avec le parcours (étapes franchies et étape en cours), les données et le journal complet ;
+- **Processus en service** : le parcours de chaque processus, et l'ouverture d'un dossier à partir des champs qu'il attend ;
+- **Conception** : l'import d'une procédure Word ou PDF, les questions de l'analyse, la validation et la mise en service.
+
+La console est écrite en JavaScript sans dépendance (`public/`). Elle n'utilise jamais `innerHTML` avec des données, et une politique de sécurité de contenu (CSP) stricte s'applique. La clé est conservée dans l'onglet seulement, et effacée à sa fermeture.
+
 ## Conception assistée par l'IA
 
 Le cycle va de la procédure au processus en service, et rien n'est déployé sans la signature du responsable :

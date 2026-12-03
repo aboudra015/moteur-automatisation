@@ -210,15 +210,21 @@ export class Engine {
     return this.advance(client, inst, def.definition.start, actor);
   }
 
-  async getInstance(id: string): Promise<InstanceRow & { audit: unknown[]; tasks: unknown[] }> {
-    const { rows } = await this.pool.query<InstanceRow>('SELECT * FROM instances WHERE id = $1', [id]);
+  async getInstance(
+    id: string,
+  ): Promise<InstanceRow & { audit: unknown[]; tasks: unknown[]; version: number; definition: ProcessDefinition }> {
+    const { rows } = await this.pool.query<InstanceRow & { version: number }>(
+      'SELECT i.*, d.version FROM instances i JOIN process_definitions d ON d.id = i.definition_id WHERE i.id = $1',
+      [id],
+    );
     if (!rows[0]) throw new EngineError('instance introuvable', 404);
+    const definition = await this.definitionById(this.pool, rows[0].definition_id);
     const audit = await this.pool.query(
       'SELECT at, actor, event, data FROM audit_log WHERE instance_id = $1 ORDER BY id',
       [id],
     );
     const tasks = await this.pool.query('SELECT * FROM human_tasks WHERE instance_id = $1 ORDER BY created_at', [id]);
-    return { ...rows[0], audit: audit.rows, tasks: tasks.rows };
+    return { ...rows[0], definition, audit: audit.rows, tasks: tasks.rows };
   }
 
   async listInstances(filter: { processKey?: string; status?: string; limit?: number } = {}): Promise<InstanceRow[]> {

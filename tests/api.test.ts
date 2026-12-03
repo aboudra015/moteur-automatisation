@@ -44,6 +44,17 @@ describe('API', () => {
     expect((await app.inject({ url: '/processes', headers: { 'x-api-key': 'mauvaise' } })).statusCode).toBe(401);
   });
 
+  it('sert la console sans clé, avec une politique de sécurité stricte', async () => {
+    for (const url of ['/', '/console/app.js', '/console/app.css']) {
+      const res = await app.inject({ url });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['content-security-policy']).toContain("default-src 'self'");
+      expect(res.headers['x-content-type-options']).toBe('nosniff');
+    }
+    expect((await app.inject({ url: '/' })).body).toContain('/console/app.js');
+    expect((await app.inject({ url: '/console/autre.js' })).statusCode).toBe(401);
+  });
+
   it('refuse une définition invalide avec la liste des problèmes', async () => {
     const res = await app.inject({ method: 'POST', url: '/processes', headers, payload: { key: 'x', name: 'x', start: 'a', steps: {} } });
     expect(res.statusCode).toBe(400);

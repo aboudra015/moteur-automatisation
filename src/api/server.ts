@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { ConnectorRegistry } from '../connectors/index.js';
@@ -37,8 +38,40 @@ export function buildServer(opts: ServerOptions): FastifyInstance {
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 20 * 1024 * 1024 });
   const { engine } = opts;
 
+  // Console web : fichiers publics (la console demande la clé d'API à la connexion).
+  const consoleFiles: Record<string, { file: string; type: string }> = {
+    '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
+    '/console/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
+    '/console/app.css': { file: 'app.css', type: 'text/css; charset=utf-8' },
+  };
+  const publicDir = new URL('../../public/', import.meta.url);
+  const csp = [
+    "default-src 'self'",
+    "style-src 'self' https://fonts.googleapis.com",
+    'font-src https://fonts.gstatic.com',
+    "img-src 'self' data:",
+    "connect-src 'self'",
+    "frame-ancestors 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join('; ');
+  for (const [route, { file, type }] of Object.entries(consoleFiles)) {
+    app.get(route, async (_req, reply) => {
+      const body = readFileSync(new URL(file, publicDir));
+      return reply
+        .header('content-type', type)
+        .header('content-security-policy', csp)
+        .header('x-content-type-options', 'nosniff')
+        .header('referrer-policy', 'no-referrer')
+        .header('cache-control', 'no-cache')
+        .send(body);
+    });
+  }
+  app.get('/favicon.ico', async (_req, reply) => reply.code(204).send());
+  const publicPaths = new Set(['/health', '/favicon.ico', ...Object.keys(consoleFiles)]);
+
   app.addHook('onRequest', async (req, reply) => {
-    if (!opts.apiKey || req.url === '/health') return;
+    if (!opts.apiKey || publicPaths.has(req.url.split('?')[0])) return;
     const key = req.headers['x-api-key'];
     if (typeof key !== 'string' || !sameSecret(key, opts.apiKey)) {
       return reply.code(401).send({ error: 'clé d\'API absente ou invalide' });
