@@ -1,0 +1,76 @@
+{
+  "key": "validation-credit",
+  "name": "Validation d'une demande de crédit",
+  "description": "Au-delà de 5 000 000 FCFA, la demande va au directeur du crédit ; sinon à un analyste, avec escalade au directeur après 24 h sans réponse.",
+  "triggers": [{ "type": "manual" }, { "type": "webhook" }],
+  "start": "verifier-montant",
+  "steps": {
+    "verifier-montant": {
+      "type": "decision",
+      "name": "Contrôle du montant",
+      "branches": [
+        { "when": { "var": "input.montant", "op": "gt", "value": 5000000 }, "next": "validation-directeur" }
+      ],
+      "default": "validation-analyste"
+    },
+    "validation-analyste": {
+      "type": "human",
+      "title": "Valider le crédit de {{ input.client }} ({{ input.montant }} FCFA)",
+      "assignee": "analyste-credit",
+      "form": [{ "name": "commentaire", "label": "Commentaire", "type": "text" }],
+      "outcomes": { "approuver": "enregistrer", "rejeter": "notifier-rejet" },
+      "deadlineHours": 24,
+      "onTimeout": "validation-directeur"
+    },
+    "validation-directeur": {
+      "type": "human",
+      "title": "Décision du directeur : crédit de {{ input.client }} ({{ input.montant }} FCFA)",
+      "assignee": "directeur-credit",
+      "form": [{ "name": "commentaire", "label": "Motif de la décision", "type": "text", "required": true }],
+      "outcomes": { "approuver": "enregistrer", "rejeter": "notifier-rejet" },
+      "deadlineHours": 48
+    },
+    "enregistrer": {
+      "type": "action",
+      "name": "Enregistrement dans le SIB",
+      "connector": "http",
+      "credential": "sib-api",
+      "config": {
+        "method": "POST",
+        "url": "https://sib.example.com/api/credits",
+        "body": {
+          "client": "{{ input.client }}",
+          "montant": "{{ input.montant }}",
+          "decision": "approuve",
+          "reference": "{{ instance.id }}"
+        }
+      },
+      "retry": { "max": 3, "backoffSeconds": 30 },
+      "timeoutSeconds": 20,
+      "saveAs": "enregistrementSib",
+      "next": "fin-approuve",
+      "onError": "traitement-manuel"
+    },
+    "traitement-manuel": {
+      "type": "human",
+      "title": "Échec d'enregistrement dans le SIB pour {{ input.client }} : traiter manuellement",
+      "description": "Erreur : {{ vars.lastError.message }}",
+      "assignee": "support-si",
+      "outcomes": { "traite": "fin-approuve" }
+    },
+    "notifier-rejet": {
+      "type": "action",
+      "name": "Courriel de rejet au client",
+      "connector": "email",
+      "credential": "smtp-banque",
+      "config": {
+        "to": "{{ input.emailClient }}",
+        "subject": "Votre demande de crédit",
+        "text": "Bonjour {{ input.client }},\n\nNous ne pouvons pas donner une suite favorable à votre demande de crédit de {{ input.montant }} FCFA."
+      },
+      "next": "fin-rejete"
+    },
+    "fin-approuve": { "type": "end", "result": "approuve" },
+    "fin-rejete": { "type": "end", "result": "rejete" }
+  }
+}

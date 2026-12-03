@@ -1,0 +1,148 @@
+import { timingSafeEqual } from 'node:crypto';
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import type { ConnectorRegistry } from '../connectors/index.js';
+import { DefinitionError } from '../definition/validate.js';
+import { Engine, EngineError } from '../engine/engine.js';
+import type { Vault } from '../engine/vault.js';
+
+export interface ServerOptions {
+  engine: Engine;
+  connectors: ConnectorRegistry;
+  vault?: Vault;
+  apiKey?: string;
+  logger?: boolean;
+}
+
+function sameSecret(a: string, b: string): boolean {
+  const ba = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ba.length === bb.length && timingSafeEqual(ba, bb);
+}
+
+/** Auteur d'une action : en-tête x-actor (posé par l'interface ou la passerelle), sinon « api ». */
+function actorOf(req: FastifyRequest): string {
+  const h = req.headers['x-actor'];
+  return (Array.isArray(h) ? h[0] : h)?.slice(0, 200) || 'api';
+}
+
+const uuid = z.string().uuid();
+const objectBody = z.record(z.string(), z.unknown());
+
+export function buildServer(opts: ServerOptions): FastifyInstance {
+  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 5 * 1024 * 1024 });
+  const { engine } = opts;
+
+  app.addHook('onRequest', async (req, reply) => {
+    if (!opts.apiKey || req.url === '/health') return;
+    const key = req.headers['x-api-key'];
+    if (typeof key !== 'string' || !sameSecret(key, opts.apiKey)) {
+      return reply.code(401).send({ error: 'clé d\'API absente ou invalide' });
+    }
+  });
+
+  app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof DefinitionError) return reply.code(400).send({ error: 'définition invalide', problems: err.problems });
+    if (err instanceof EngineError) return reply.code(err.statusCode).send({ error: err.message });
+    if (err instanceof z.ZodError) {
+      return reply.code(400).send({ error: 'requête invalide', problems: err.issues.map((i) => `${i.path.join('.')} : ${i.message}`) });
+    }
+    const status = (err as { statusCode?: number }).statusCode;
+    if (status && status < 500) return reply.code(status).send({ error: (err as Error).message });
+    app.log.error(err);
+    return reply.code(500).send({ error: 'erreur interne' });
+  });
+
+  app.get('/health', async () => ({ status: 'ok', worker: engine.workerId }));
+
+  app.get('/connectors', async () =>
+    [...opts.connectors.values()].map((c) => ({ name: c.name, description: c.description })),
+  );
+
+  // --- Processus
+  app.post('/processes', async (req, reply) => {
+    const result = await engine.deploy(req.body, actorOf(req));
+    return reply.code(201).send(result);
+  });
+
+  app.get('/processes', async () => engine.listDefinitions());
+
+  app.get('/processes/:key', async (req) => {
+    const { key } = z.object({ key: z.string() }).parse(req.params);
+    const { version } = z.object({ version: z.coerce.number().int().positive().optional() }).parse(req.query);
+    return engine.getDefinition(key, version);
+  });
+
+  app.post('/processes/:key/start', async (req, reply) => {
+    const { key } = z.object({ key: z.string() }).parse(req.params);
+    const input = objectBody.parse(req.body ?? {});
+    const inst = await engine.start(key, input, actorOf(req));
+    return reply.code(201).send(inst);
+  });
+
+  // Déclenchement par un système externe (le processus doit déclarer un déclencheur webhook).
+  app.post('/webhooks/:key', async (req, reply) => {
+    const { key } = z.object({ key: z.string() }).parse(req.params);
+    const input = objectBody.parse(req.body ?? {});
+    const inst = await engine.start(key, input, `webhook:${req.ip}`, { trigger: 'webhook' });
+    return reply.code(202).send({ instanceId: inst.id });
+  });
+
+  // --- Instances
+  app.get('/instances', async (req) => {
+    const q = z
+      .object({ process: z.string().optional(), status: z.string().optional(), limit: z.coerce.number().int().positive().optional() })
+      .parse(req.query);
+    return engine.listInstances({ processKey: q.process, status: q.status, limit: q.limit });
+  });
+
+  app.get('/instances/:id', async (req) => {
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    return engine.getInstance(id);
+  });
+
+  app.post('/instances/:id/cancel', async (req) => {
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const { reason } = z.object({ reason: z.string().optional() }).parse(req.body ?? {});
+    await engine.cancel(id, actorOf(req), reason);
+    return { status: 'cancelled' };
+  });
+
+  // --- Tâches humaines
+  app.get('/tasks', async (req) => {
+    const q = z
+      .object({ assignee: z.string().optional(), status: z.string().optional(), instance: uuid.optional() })
+      .parse(req.query);
+    return engine.listTasks({ assignee: q.assignee, status: q.status, instanceId: q.instance });
+  });
+
+  app.post('/tasks/:id/complete', async (req) => {
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const body = z.object({ outcome: z.string().min(1), data: objectBody.default({}) }).parse(req.body ?? {});
+    const inst = await engine.completeTask(id, body.outcome, body.data, actorOf(req));
+    return { instanceId: inst.id, status: inst.status, currentStep: inst.current_step };
+  });
+
+  // --- Coffre des identifiants (les secrets ne sont jamais renvoyés)
+  app.get('/credentials', async (_req, reply) => {
+    if (!opts.vault) return reply.code(503).send({ error: 'coffre non configuré (MASTER_KEY)' });
+    return opts.vault.list();
+  });
+
+  app.put('/credentials/:name', async (req, reply) => {
+    if (!opts.vault) return reply.code(503).send({ error: 'coffre non configuré (MASTER_KEY)' });
+    const { name } = z.object({ name: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/) }).parse(req.params);
+    const body = z.object({ type: z.string().min(1), data: objectBody }).parse(req.body);
+    await opts.vault.put(name, body.type, body.data);
+    return reply.code(204).send();
+  });
+
+  app.delete('/credentials/:name', async (req, reply) => {
+    if (!opts.vault) return reply.code(503).send({ error: 'coffre non configuré (MASTER_KEY)' });
+    const { name } = z.object({ name: z.string() }).parse(req.params);
+    const removed = await opts.vault.remove(name);
+    return reply.code(removed ? 204 : 404).send();
+  });
+
+  return app;
+}

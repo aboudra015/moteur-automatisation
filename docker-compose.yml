@@ -1,0 +1,32 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: moteur
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-moteur}
+      POSTGRES_DB: moteur
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U moteur"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  moteur:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://moteur:${POSTGRES_PASSWORD:-moteur}@postgres:5432/moteur
+      PORT: 3000
+      API_KEY: ${API_KEY:?définir API_KEY dans .env}
+      MASTER_KEY: ${MASTER_KEY:?définir MASTER_KEY dans .env}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
